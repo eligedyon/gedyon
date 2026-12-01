@@ -3,6 +3,19 @@
 <head>
 <meta charset="UTF-8">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script>
+window.onerror = function(msg, src, line, col, err) {
+  console.error('[GEDYON CRASH]', msg, 'at', src, line + ':' + col, err);
+  try {
+    var app = document.getElementById('app');
+    if (app && app.style.display === 'none') app.style.display = 'flex';
+  } catch(e) {}
+  return false;
+};
+window.onunhandledrejection = function(ev) {
+  console.error('[GEDYON UNHANDLED PROMISE]', ev.reason);
+};
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Space+Mono:wght@400;700&family=Rajdhani:wght@400;500;600;700&family=Barlow+Condensed:wght@300;400;500;600;700;800;900&family=Barlow:wght@300;400;500;600&family=Share+Tech+Mono&display=swap" media="print" onload="this.media='all'"><meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -5448,11 +5461,20 @@ var OWNER_SEED = {
     }
   }
 };
-let D = JSON.parse(localStorage.getItem(KEY) || JSON.stringify({
+const _DEFAULT_D = {
   logs:[], food:[], workouts:[], weights:[], races:[],
   supps:{}, dayScores:{}, lactate:{},
   settings:{name:'', start:new Date().toISOString().slice(0,10), compDate:'', prs:{}}
-}));
+};
+let D;
+try {
+  var _rawD = localStorage.getItem(KEY);
+  D = _rawD ? JSON.parse(_rawD) : JSON.parse(JSON.stringify(_DEFAULT_D));
+} catch(e) {
+  console.error('[GEDYON] localStorage corrupted — resetting to defaults:', e);
+  D = JSON.parse(JSON.stringify(_DEFAULT_D));
+  try { localStorage.removeItem(KEY); } catch(e2) {}
+}
 // One-time cleanup: earlier builds seeded every new user with the builder's
 // races, PRs and World Athletics code. Strip that from non-builder data.
 (function(){
@@ -5842,14 +5864,15 @@ function checkSetup(){
 
 // ═══ LAUNCH ═══
 function launchApp(){
-  $('app').style.display='flex';
+  var _app=$('app'); if(_app) _app.style.display='flex';
   const t=td();
-  $('docDate').value=t;
-  $('raceDate').value=t; $('pastWtDate').value=t;
-  $('setStart').value=D.settings.start;
-  $('setName').value=D.settings.name;
-  $('setCurWt').value=D.settings.startWt;
-  $('setRaceWt').value=D.settings.raceWt;
+  if($('docDate')) $('docDate').value=t;
+  if($('raceDate')) $('raceDate').value=t;
+  if($('pastWtDate')) $('pastWtDate').value=t;
+  if($('setStart')) $('setStart').value=D.settings.start;
+  if($('setName')) $('setName').value=D.settings.name;
+  if($('setCurWt')) $('setCurWt').value=D.settings.startWt;
+  if($('setRaceWt')) $('setRaceWt').value=D.settings.raceWt;
   loadWACode();
   loadAthlinksId();
   initLacRows();
@@ -21110,10 +21133,24 @@ window.connectMyFitnessPal=connectMyFitnessPal;
 // BOOT — fires on page load
 // ═══════════════════════════════════════════════════════
 document.addEventListener('DOMContentLoaded', function() {
+  // Boot watchdog: if nothing — app, lock screen, or splash — ever becomes
+  // visible (e.g. checkAuth() hangs on a dead network with no error to
+  // catch), force-launch instead of leaving a blank screen forever.
+  var _bootTimeout = setTimeout(function() {
+    var app = $('app'), lockEl = $('lock'), splashEl = $('splash');
+    var appVisible = app && getComputedStyle(app).display !== 'none';
+    var lockVisible = lockEl && getComputedStyle(lockEl).display !== 'none';
+    var splashVisible = splashEl && getComputedStyle(splashEl).display !== 'none';
+    if (!appVisible && !lockVisible && !splashVisible) {
+      console.warn('[GEDYON] Boot timeout — force launching app');
+      try { launchApp(); } catch(e) { if(app) app.style.display = 'flex'; }
+    }
+  }, 5000);
   try {
     // Dev bypass: ?dev=1 skips all auth/setup/tour gates
     var _isLocalDev = ['localhost','127.0.0.1'].indexOf(window.location.hostname) !== -1 && window.location.protocol !== 'capacitor:';
     if(_isLocalDev && new URLSearchParams(window.location.search).get('dev') === '1') {
+      clearTimeout(_bootTimeout);
       localStorage.setItem(SETUP_KEY,'1');
       localStorage.setItem(TUT_KEY,'1');
       if(!D.settings.isBuilder) Object.assign(D.settings, BUILDER_DEFAULTS);
@@ -21123,15 +21160,23 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     // Check auth first (async), then setup
     if(SUPABASE_URL && SUPABASE_KEY){
-      checkAuth().then(function(showed){ if(!showed) { if(!checkSetup()) proceedAfterAuth(); } });
+      checkAuth().then(function(showed){
+        clearTimeout(_bootTimeout);
+        if(!showed) { if(!checkSetup()) proceedAfterAuth(); }
+      }).catch(function(e){
+        console.error('Auth flow error:', e);
+        clearTimeout(_bootTimeout);
+        try { launchApp(); } catch(e2) {}
+      });
       return;
     }
     // No Supabase configured — check setup
-    if(checkSetup()) return;
+    if(checkSetup()){ clearTimeout(_bootTimeout); return; }
 
     var pin = localStorage.getItem(PIN_KEY);
     var lockEl = $('lock');
     var splashEl = $('splash');
+    clearTimeout(_bootTimeout);
     if(pin) {
       if(lockEl) lockEl.style.display = 'flex';
       if(splashEl) splashEl.style.display = 'none';
@@ -21142,6 +21187,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
   } catch(e) {
     console.error('BOOT ERROR:', e);
+    clearTimeout(_bootTimeout);
     try { launchApp(); } catch(e2) {}
   }
 });
@@ -22235,6 +22281,21 @@ function showPostWorkoutInsight(workout, grade, analysisText){
 }
 
 // ─── KODA AI COACH ────────────────────────────────────────────────────────────
+// Guards every AI call against a hung request (bad network, stalled server)
+// instead of leaving the UI waiting forever on a response that never comes.
+async function _fetchWithTimeout(url, opts, ms){
+  ms = ms || 30000;
+  var ctrl = new AbortController();
+  var timer = setTimeout(function(){ ctrl.abort(); }, ms);
+  try {
+    return await fetch(url, Object.assign({}, opts, {signal: ctrl.signal}));
+  } catch(e) {
+    if (e && e.name === 'AbortError') throw new Error('Request timed out after ' + Math.round(ms/1000) + 's');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const KODA_ENDPOINT = 'https://qfmklkgvobfckcippwyh.supabase.co/functions/v1/koda-chat';
 const KODA_TOKEN = 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFmbWtsa2d2b2JmY2tjaXBwd3loIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ1NjcxMDgsImV4cCI6MjA5MDE0MzEwOH0.VyxUjvWgqljaiixibNnqPtP47mGSNmZH64RsmUO5z5Q';
 // Lightweight toast. Many features call showToast(); it was never defined,
@@ -22337,7 +22398,7 @@ async function gedyonAI(opts){
     }
   } catch(e) {}
   if (!token) { var ae = new Error('Sign in to use KODA'); ae.kodaCode = 'AUTH_REQUIRED'; throw ae; }
-  var res = await fetch(KODA_ENDPOINT, {
+  var res = await _fetchWithTimeout(KODA_ENDPOINT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
     body: JSON.stringify({
@@ -23175,7 +23236,7 @@ BUT — RADICAL HONESTY ALSO MEANS RADICAL LISTENING:
 Athlete context:\n${ctx}`;
     const msgs = history.map(m => ({ role: m.role, content: m.content }));
 
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
+    const res = await _fetchWithTimeout('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -23264,7 +23325,7 @@ Athlete context:\n${ctx}`;
         if (s && s.session) headers['Authorization'] = 'Bearer ' + s.session.access_token;
       }
     } catch(e) {}
-    const res = await fetch(KODA_ENDPOINT, {
+    const res = await _fetchWithTimeout(KODA_ENDPOINT, {
       method: 'POST',
       headers,
       body: JSON.stringify({ messages: history, athleteContext: ctx })
@@ -25071,7 +25132,7 @@ ${ctx}`;
         if (s && s.session) headers['Authorization'] = 'Bearer ' + s.session.access_token;
       }
     } catch(e) {}
-    const res = await fetch(KODA_ENDPOINT, {
+    const res = await _fetchWithTimeout(KODA_ENDPOINT, {
       method: 'POST',
       headers,
       body: JSON.stringify({ messages: [greeting], athleteContext: ctx })
